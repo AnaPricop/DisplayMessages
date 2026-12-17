@@ -1,6 +1,6 @@
 {
-  "name": "Ecranul de mesaje",
-  "short_name": "Ecranul",
+  "name": "Display Messages",
+  "short_name": "Screen",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#ffffff",

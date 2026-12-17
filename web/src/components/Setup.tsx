@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { supabase } from '../lib/supabase'
-import type { Screen } from '../lib/types'
+import { SCREEN_COLS, type Screen } from '../lib/types'
 import { DeviceArt } from './DeviceArt'
 
 export function Setup({ onCreated }: { onCreated: (s: Screen) => void }) {
-  const [name, setName] = useState('Ecranul')
+  const [name, setName] = useState('My screen')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -13,8 +13,8 @@ export function Setup({ onCreated }: { onCreated: (s: Screen) => void }) {
     setError(null)
     const { data, error } = await supabase
       .from('screens')
-      .insert({ name: name.trim() || 'Ecranul' })
-      .select('id, name, device_key, last_seen')
+      .insert({ name: name.trim() || 'My screen' })
+      .select(SCREEN_COLS)
       .single()
     setBusy(false)
     if (error) setError(error.message)
@@ -23,19 +23,19 @@ export function Setup({ onCreated }: { onCreated: (s: Screen) => void }) {
 
   return (
     <main className="center-page">
-      <DeviceArt className="login-art" preview="Salut!" />
-      <h1>Adaugă ecranul</h1>
+      <DeviceArt className="login-art" preview="Hello!" />
+      <h1>Add your screen</h1>
       <p className="muted">
-        Îi dăm un nume și o cheie. Cheia o pui în <code>secrete.h</code> pe placă, ca ecranul să-și găsească mesajele.
+        It gets a name and a key. The key goes in <code>secrets.h</code> on the board, so the screen can find its messages.
       </p>
       <div className="form">
         <label className="field">
-          <span>Numele ecranului</span>
+          <span>Screen name</span>
           <input id="screen-name" className="input" value={name} onChange={(e) => setName(e.target.value)} />
         </label>
         {error && <p className="error">{error}</p>}
         <button className="btn" disabled={busy} onClick={create}>
-          {busy ? 'Se creează…' : 'Creează ecranul'}
+          {busy ? 'Creating…' : 'Create the screen'}
         </button>
       </div>
     </main>
