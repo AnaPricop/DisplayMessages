@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { duration } from '../lib/time'
 import { MAX_VOICE_SECONDS, pickRecorderType, toScreenWav } from '../lib/wav'
 
-type Props = { onClose: () => void; onSend: (wav: Blob, ms: number) => Promise<boolean> }
+// onSend returns null when sent, or the reason it failed
+type Props = { onClose: () => void; onSend: (wav: Blob, ms: number) => Promise<string | null> }
 type Stage = 'idle' | 'recording' | 'review' | 'sending'
 
 export function VoiceSheet({ onClose, onSend }: Props) {
@@ -75,9 +76,12 @@ export function VoiceSheet({ onClose, onSend }: Props) {
     setError(null)
     try {
       const { wav, ms } = await toScreenWav(preview.blob)
-      const ok = await onSend(wav, ms)
-      if (ok) onClose()
-      else setStage('review')
+      const failed = await onSend(wav, ms)
+      if (!failed) onClose()
+      else {
+        setError(failed)
+        setStage('review')
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not prepare the recording.')
       setStage('review')

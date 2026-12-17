@@ -195,20 +195,20 @@ export function Chat({ screen, onScreenChange }: Props) {
 
   const sendDrawing = (d: Drawing) => insert('drawing', null, d)
 
-  const sendVoice = async (wav: Blob, ms: number) => {
+  const sendVoice = async (wav: Blob, ms: number): Promise<string | null> => {
     const path = `${screen.id}/${crypto.randomUUID()}.wav`
     const up = await supabase.storage.from('voice').upload(path, wav, { contentType: 'audio/wav' })
     if (up.error) {
-      setError(`Upload failed: ${up.error.message}`)
-      return false
+      const msg = up.error.message
+      return /bucket not found/i.test(msg)
+        ? 'The voice storage is missing. Run supabase/schema.sql again in Supabase, then retry.'
+        : `Upload failed: ${msg}`
     }
     // a long-lived private link: the screen downloads the sound from it
     const signed = await supabase.storage.from('voice').createSignedUrl(path, TEN_YEARS)
-    if (signed.error || !signed.data) {
-      setError(`Could not create the link: ${signed.error?.message}`)
-      return false
-    }
-    return insert('voice', null, { url: signed.data.signedUrl, path, ms })
+    if (signed.error || !signed.data) return `Could not create the link: ${signed.error?.message ?? 'unknown error'}`
+    const ok = await insert('voice', null, { url: signed.data.signedUrl, path, ms })
+    return ok ? null : 'The voice note was uploaded but the message was not saved. Try again.'
   }
 
   const sendReaction = (id: string) => {

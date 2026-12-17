@@ -282,13 +282,13 @@ begin
     execute 'drop policy if exists "voice: owner delete" on storage.objects';
     execute $p$create policy "voice: owner upload" on storage.objects for insert to authenticated
       with check (bucket_id = 'voice' and exists (select 1 from public.screens s
-                  where s.owner = auth.uid() and s.id::text = (storage.foldername(name))[1]))$p$;
+                  where s.owner = auth.uid() and s.id::text = (storage.foldername(objects.name))[1]))$p$;
     execute $p$create policy "voice: owner read" on storage.objects for select to authenticated
       using (bucket_id = 'voice' and exists (select 1 from public.screens s
-             where s.owner = auth.uid() and s.id::text = (storage.foldername(name))[1]))$p$;
+             where s.owner = auth.uid() and s.id::text = (storage.foldername(objects.name))[1]))$p$;
     execute $p$create policy "voice: owner delete" on storage.objects for delete to authenticated
       using (bucket_id = 'voice' and exists (select 1 from public.screens s
-             where s.owner = auth.uid() and s.id::text = (storage.foldername(name))[1]))$p$;
+             where s.owner = auth.uid() and s.id::text = (storage.foldername(objects.name))[1]))$p$;
   end if;
 end $$;
 

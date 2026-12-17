@@ -14,6 +14,7 @@ QueueHandle_t eventQueue;     // network -> screen
 TaskHandle_t netTask = nullptr;
 
 volatile bool online = false;
+volatile bool otaActive = false;   // true while a Wi-Fi upload runs: the network task waits quietly
 volatile bool voicePlaying = false;
 volatile bool voiceStop = false;
 volatile long voicePosMs = 0;
@@ -323,6 +324,10 @@ static void netLoop(void *) {
   unsigned long lastSync = 0;
   bool first = true;
   for (;;) {
+    if (otaActive) {
+      vTaskDelay(pdMS_TO_TICKS(200));
+      continue;
+    }
     Command c;
     unsigned long since = millis() - lastSync;
     TickType_t wait = first || since >= SYNC_EVERY_MS ? 0 : pdMS_TO_TICKS(SYNC_EVERY_MS - since);

@@ -482,6 +482,9 @@ void renderView(bool animate) {
   if (isKind("drawing")) {
     gfx->fillScreen(hex565(DRAW_BG));
     paintDrawing(viewDrawing, 0, 0, 1.0f, animate);
+    // a visible way out, top left (the black button works too)
+    gfx->fillCircle(20, 20, 15, hex565(0x2A2A33));
+    iconBack(gfx, 19, 20, hex565(0xFFFFFF));
     return;
   }
   gfx->fillScreen(theme.bg);
@@ -904,6 +907,7 @@ void viewInput(int steps, int black, int green, int press, TouchEvent &t) {
   if (viewLoading || !viewMsg) return;
   bool incoming = !viewMsg->out;
   if (isKind("drawing")) {
+    if (t.type == TOUCH_TAP && t.x < 60 && t.y < 60) { leaveView(); return; }
     if (press == 1 || t.type == TOUCH_TAP) renderView(true);
     if (green == 1 && incoming) sendHeart();
     return;
@@ -1000,6 +1004,7 @@ void sendInput(int steps, int black, int green, int press, TouchEvent &t) {
 void startWifi() {
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
+  WiFi.setSleep(false);   // steadier Wi-Fi: uploads over Wi-Fi time out less
   WiFi.setHostname("message-screen");
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   useFont(gfx, F_TEXT);
@@ -1013,7 +1018,9 @@ void startWifi() {
   ArduinoOTA.setHostname("message-screen");
   ArduinoOTA.setPassword(OTA_PASSWORD);
   ArduinoOTA.onStart([]() {
-    if (netTask) vTaskSuspend(netTask);
+    // pausing the network task gently (not suspending it) keeps the Wi-Fi stack free for the upload
+    otaActive = true;
+    voiceStop = true;
     gfx->fillScreen(hex565(0x16161A));
     useFont(gfx, F_TEXT);
     textCenter(gfx, SCREEN_W / 2, 100, "Updating...", hex565(0xFFFFFF));
@@ -1025,7 +1032,7 @@ void startWifi() {
   });
   ArduinoOTA.onError([](ota_error_t e) {
     Serial.printf("OTA error %u\n", e);
-    if (netTask) vTaskResume(netTask);
+    otaActive = false;
     redrawPage(false);
   });
   ArduinoOTA.begin();
