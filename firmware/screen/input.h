@@ -32,15 +32,22 @@ int readButton(Button &b) {
   return 0;
 }
 
-// ---- Encoder: counted in an interrupt so no step is lost while the screen draws ----
+// ---- Encoder: both pins decoded in an interrupt (quadrature), one step per click ----
+// Reading only one pin let contact bounce count steps the wrong way.
 volatile int encSteps = 0;
-volatile unsigned long encLast = 0;
+volatile int8_t encAcc = 0;
+volatile uint8_t encState = 3;
+static const int8_t ENC_TABLE[16] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
 
 void IRAM_ATTR encoderTurned() {
-  unsigned long now = micros();
-  if (now - encLast < 1500) return;
-  encLast = now;
-  encSteps += digitalRead(ENC_DT) ? 1 : -1;
+  uint8_t now = (digitalRead(ENC_CLK) << 1) | digitalRead(ENC_DT);
+  encState = ((encState << 2) | now) & 0x0F;
+  encAcc += ENC_TABLE[encState];
+  if (now == 3) {   // resting in a click: count it once
+    if (encAcc >= 2) encSteps++;
+    else if (encAcc <= -2) encSteps--;
+    encAcc = 0;
+  }
 }
 
 int takeEncoderSteps() {
@@ -151,7 +158,8 @@ void startInput() {
   pinMode(ENC_CLK, INPUT_PULLUP);
   pinMode(ENC_DT, INPUT_PULLUP);
   pinMode(T_IRQ, INPUT);
-  attachInterrupt(digitalPinToInterrupt(ENC_CLK), encoderTurned, FALLING);
+  attachInterrupt(digitalPinToInterrupt(ENC_CLK), encoderTurned, CHANGE);
+  attachInterrupt(digitalPinToInterrupt(ENC_DT), encoderTurned, CHANGE);
   touchSPI.begin(T_CLK, T_DO, T_DIN, T_CS);
   ts.begin(touchSPI);
   ts.setRotation(1);

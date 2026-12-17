@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { supabase } from '../lib/supabase'
-import { WALLPAPERS, withDefaults, type Screen, type Settings } from '../lib/types'
+import { THEMES, withDefaults, type Screen, type Settings } from '../lib/types'
 import { seenAgo } from '../lib/time'
 
 type Props = { screen: Screen; onClose: () => void; onScreenChange: (s: Screen) => void; now: number }
@@ -74,19 +74,23 @@ export function SettingsSheet({ screen, onClose, onScreenChange, now }: Props) {
         </label>
 
         <div className="field">
-          <span>Wallpaper</span>
-          <div className="wallpapers" role="radiogroup" aria-label="Wallpaper">
-            {WALLPAPERS.map((w) => (
+          <span>Screen colours</span>
+          <div className="wallpapers" role="radiogroup" aria-label="Screen colours">
+            {THEMES.map((t) => (
               <button
-                key={w.id}
+                key={t.id}
                 role="radio"
-                aria-checked={settings.wallpaper === w.id}
-                className={`wallpaper ${settings.wallpaper === w.id ? 'on' : ''}`}
-                style={{ background: `linear-gradient(${w.top}, ${w.bottom})`, color: w.ink }}
-                onClick={() => save({ wallpaper: w.id })}
+                aria-checked={settings.theme === t.id}
+                className={`wallpaper ${settings.theme === t.id ? 'on' : ''}`}
+                style={{ background: t.bg, color: t.ink }}
+                onClick={() => save({ theme: t.id })}
               >
                 <b>12:30</b>
-                <small>{w.name}</small>
+                <i className="swatch-row">
+                  <span style={{ background: t.card }} />
+                  <span style={{ background: t.accent }} />
+                </i>
+                <small>{t.name}</small>
               </button>
             ))}
           </div>
@@ -109,21 +113,6 @@ export function SettingsSheet({ screen, onClose, onScreenChange, now }: Props) {
               />
             ))}
           </div>
-        </div>
-
-        <div className="field">
-          <span>Volume on the screen: {settings.volume}%</span>
-          <input
-            id="settings-volume"
-            type="range"
-            min={0}
-            max={100}
-            step={5}
-            value={settings.volume}
-            onChange={(e) => setSettings({ ...settings, volume: Number(e.target.value) })}
-            onPointerUp={() => save({ volume: settings.volume })}
-            onKeyUp={() => save({ volume: settings.volume })}
-          />
         </div>
 
         <div className="field">

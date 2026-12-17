@@ -6,18 +6,17 @@
 
 struct Settings {
   char name[41] = "My screen";
-  int wallpaper = 0;
+  int theme = 0;
   char phrases[6][41] = {"Miss you", "Love you", "Call me?", "Good night", "Good morning", "I'm home"};
   int phraseCount = 6;
   bool quiet = true;
   int quietFrom = 23;
   int quietTo = 7;
-  int volume = 40;
 };
 
 static bool sameSettings(const Settings &a, const Settings &b) {
-  if (strcmp(a.name, b.name) || a.wallpaper != b.wallpaper || a.phraseCount != b.phraseCount || a.quiet != b.quiet ||
-      a.quietFrom != b.quietFrom || a.quietTo != b.quietTo || a.volume != b.volume)
+  if (strcmp(a.name, b.name) || a.theme != b.theme || a.phraseCount != b.phraseCount || a.quiet != b.quiet ||
+      a.quietFrom != b.quietFrom || a.quietTo != b.quietTo)
     return false;
   for (int i = 0; i < a.phraseCount; i++) if (strcmp(a.phrases[i], b.phrases[i])) return false;
   return true;

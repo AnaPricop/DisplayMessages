@@ -1,22 +1,22 @@
 // =====================================================================
 //  Display Messages - the screen
 //
-//  Home:     wallpaper, clock, the newest message, and a dock (Messages, Draw, Send)
-//  Messages: everything sent both ways; open one to read it, watch it or hear it
+//  Home:     clock, date, the newest message, and three buttons (Messages, Draw, Send)
+//  Messages: everything sent both ways; tap one to read it, watch it or hear it
 //  Draw:     draw with the stylus and send it to the phone
 //  Send:     a reaction or a quick phrase, with one tap
 //
-//  Controls everywhere:
-//    encoder turn   = move / scroll          encoder press = open / choose
-//    green button   = the main action        black button  = back
+//  Controls:
+//    encoder turn  = volume (in Draw: pen colour)    encoder press = replay / play (in Draw: pen size)
+//    green button  = the main action                 black button  = back (in Draw: undo, hold = leave)
+//    stylus        = tap buttons, drag lists up and down, draw
 //
-//  Libraries (Library Manager): "GFX Library for Arduino", "U8g2",
-//  "XPT2046_Touchscreen", "ArduinoJson" (v7).
-//  Board: ESP32 Dev Module, Partition Scheme: Minimal SPIFFS (1.9MB APP with OTA).
-//  Secrets live in secrets.h (copy secrets.example.h). Never commit it.
+//  Libraries (Library Manager): "GFX Library for Arduino", "XPT2046_Touchscreen", "ArduinoJson" (v7).
+//  Board: ESP32 Dev Module. Secrets live in secrets.h (copy secrets.example.h). Never commit it.
 // =====================================================================
 
 #include <ArduinoOTA.h>
+#include <Preferences.h>
 #include <time.h>
 #include "config.h"
 #include "types.h"
@@ -33,15 +33,18 @@ Page viewReturn = PAGE_HOME;
 
 Settings settings;
 bool quietNow = false;
+Preferences prefs;
+int volume = 40;                 // kept on the screen itself, changed with the encoder
+unsigned long volumeShownUntil = 0;
 
 UnreadItem unread[MAX_UNREAD];
-int unreadCount = 0;     // known locally, oldest first
-int serverUnread = 0;    // what the database says
+int unreadCount = 0;             // known locally, oldest first
+int serverUnread = 0;            // what the database says
 
 HistoryItem history[MAX_HISTORY];
 int historyCount = 0;
 bool historyLoading = false, historyEnd = false;
-int listSel = 0, listTop = 0;
+int listTop = 0;
 
 FullMessage *viewMsg = nullptr;
 long viewId = 0;
@@ -49,11 +52,9 @@ bool viewLoading = false;
 int viewScroll = 0;
 String viewLines[40];
 int viewLineCount = 0;
-bool voiceRequested = false;
 unsigned long lastVoiceDraw = 0;
 
-int homeFocus = 1;       // 0 card, 1 messages, 2 draw, 3 send
-int sendFocus = 0;
+int dragStartY = -1;             // finger-scrolling in lists and long messages
 
 Stroke editStrokes[EDIT_MAX_STROKES];
 int16_t editPoints[EDIT_MAX_POINTS * 2];
@@ -66,6 +67,7 @@ unsigned long toastUntil = 0;
 
 int lastMinute = -1, lastDay = -1;
 bool lastOnline = false;
+int shownCode = 0;
 unsigned long lastLed = 0;
 bool ledOn = false;
 
@@ -104,7 +106,7 @@ void startSound() {
 void tone16(float freq, int ms) {
   static int16_t buf[256];
   int total = RATE * ms / 1000;
-  float amp = 30000.0f * settings.volume / 100.0f;
+  float amp = 30000.0f * volume / 100.0f;
   float phase = 0, step = 2.0f * PI * freq / RATE;
   int done = 0;
   while (done < total) {
@@ -124,10 +126,11 @@ void tone16(float freq, int ms) {
   }
 }
 
-bool canChime() { return !quietNow && !voicePlaying && settings.volume > 0; }
+bool canChime() { return !quietNow && !voicePlaying && volume > 0; }
 void chimeNew()  { if (canChime()) { tone16(784, 110); tone16(1175, 220); } }
 void chimeSent() { if (canChime()) { tone16(1047, 70); tone16(1568, 140); } }
 void chimeBack() { if (canChime()) tone16(523, 45); }
+void chimeTick() { if (!voicePlaying && volume > 0) tone16(1319, 25); }
 
 // ---------------------------------------------------------------------
 // Time helpers
@@ -143,7 +146,7 @@ bool inQuietHours() {
   return a < b ? (h >= a && h < b) : (h >= a || h < b);
 }
 
-// "20:01" today, "Yesterday 20:01", or "Mon 20:01"
+// "20:01" today, "Yesterday 20:01", "Mon 20:01" or "3 Dec"
 String whenText(time_t at) {
   if (!at) return "";
   struct tm l, now;
@@ -160,129 +163,122 @@ String whenText(time_t at) {
 
 void refreshTheme() {
   quietNow = inQuietHours();
-  applyTheme(settings.wallpaper, quietNow);
+  applyTheme(settings.theme, quietNow);
 }
 
 // ---------------------------------------------------------------------
-// Toast: a small note at the top that disappears by itself
+// Overlays: a toast at the top, the volume bar on the left
 // ---------------------------------------------------------------------
 void redrawPage(bool animate);
 
 void showToast(const String &msg) {
-  useFont(gfx, F_BOLD);
-  int w = min(300, textWidth(gfx, msg) + 32);
+  int w = min(296, textWidth(F_BOLD, msg) + 36);
   int x = (SCREEN_W - w) / 2;
-  pill(gfx, x, 6, w, 28, theme.light ? hex565(0x16161A) : hex565(0xFFFFFF));
-  textCenter(gfx, SCREEN_W / 2, 25, msg, theme.light ? hex565(0xFFFFFF) : hex565(0x16161A));
+  pill(gfx, x, 8, w, 30, theme.ink);
+  textCenter(gfx, F_BOLD, SCREEN_W / 2, 28, msg, theme.bg, theme.ink);
   toastUntil = millis() + 1800;
 }
 
+void drawVolume() {
+  const int x = 10, y = 44, w = 18, h = 140;
+  gfx->fillRoundRect(x - 4, y - 4, w + 8, h + 34, 12, theme.bg);
+  gfx->fillRoundRect(x, y, w, h, 9, theme.card);
+  int filled = h * volume / 100;
+  if (filled > 0) gfx->fillRoundRect(x, y + h - filled, w, filled, min(9, filled / 2), theme.ink);
+  textCenter(gfx, F_TINY, x + w / 2, y + h + 20, String(volume), theme.mute, theme.bg);
+}
+
+void changeVolume(int steps) {
+  int v = constrain(volume + steps * 5, 0, 100);
+  if (v == volume) return;
+  volume = v;
+  voiceVolume = v;
+  drawVolume();
+  volumeShownUntil = millis() + 1500;
+  chimeTick();
+}
+
 // ---------------------------------------------------------------------
-// Header used by the inner pages
+// Shared pieces
 // ---------------------------------------------------------------------
-void drawHeader(const String &title, const String &right) {
+// Title on the left, a small "Back" button on the right
+void drawTitleBar(const String &title) {
+  gfx->fillRect(0, 0, SCREEN_W, 44, theme.bg);
+  textAt(gfx, F_TITLE, 16, 30, fitText(F_TITLE, title, 210), theme.ink, theme.bg);
+  button(gfx, 246, 10, 62, 26, "Back", false);
+  gfx->drawFastHLine(0, 44, SCREEN_W, theme.line);
+}
+bool tappedBack(const TouchEvent &t) { return t.y < 44 && t.x > 230; }
+
+void drawStatus() {
   gfx->fillRect(0, 0, SCREEN_W, 36, theme.bg);
-  iconBack(gfx, 16, 18, theme.ink);
-  useFont(gfx, F_TITLE);
-  textAt(gfx, 32, 25, title, theme.ink);
-  if (right.length()) {
-    useFont(gfx, F_SMALL);
-    textAt(gfx, SCREEN_W - 12 - textWidth(gfx, right), 24, right, theme.mute);
+  textAt(gfx, F_SMALL, 16, 26, fitText(F_SMALL, cleanText(settings.name), 150), theme.mute, theme.bg);
+  int x = SCREEN_W - 16;
+  gfx->fillCircle(x, 21, 4, online ? hex565(LED_ON_COLOR) : hex565(0xE5484D));
+  String note;
+  if (!online) {
+    note = WiFi.status() != WL_CONNECTED ? String("no Wi-Fi")
+                                         : String("error ") + lastSyncCode + "  " + WiFi.RSSI() + " dBm";
+  } else if (quietNow) {
+    note = "quiet hours";
   }
+  if (note.length()) textRight(gfx, F_TINY, x - 10, 25, note, theme.mute, theme.bg);
+  lastOnline = online;
+  shownCode = lastSyncCode;
 }
 
 // ---------------------------------------------------------------------
 // HOME
 // ---------------------------------------------------------------------
-void drawStatus() {
-  paintWallpaper(gfx, 0, 0, SCREEN_W, 24);
-  useFont(gfx, F_SMALL);
-  textAt(gfx, 12, 17, fitText(gfx, cleanText(settings.name), 200), theme.mute);
-  int x = SCREEN_W - 14;
-  gfx->fillCircle(x, 12, 4, online ? hex565(LED_ON_COLOR) : hex565(0xE5484D));
-  if (quietNow) {   // a little moon: quiet hours
-    gfx->fillCircle(x - 18, 12, 6, theme.mute);
-    gfx->fillCircle(x - 15, 9, 5, hex565(mixHex(theme.top, theme.bottom, 12 * 255 / 239)));
-  }
-  lastOnline = online;
-}
-
 void drawClock() {
   struct tm t;
   char hm[6] = "--:--";
   if (localNow(t)) snprintf(hm, sizeof(hm), "%02d:%02d", t.tm_hour, t.tm_min);
-  paintWallpaper(clockCanvas, CLOCK_X, CLOCK_Y, CLOCK_W, CLOCK_H, CLOCK_X, CLOCK_Y);
-  useFont(clockCanvas, F_CLOCK);
-  textCenter(clockCanvas, CLOCK_W / 2, 58, hm, theme.ink);
+  clockCanvas->fillScreen(theme.bg);
+  int w = textWidth(F_CLOCK, hm);
+  blendText(clockCanvas->getFramebuffer(), CLOCK_W, CLOCK_H, F_CLOCK, (CLOCK_W - w) / 2, 54, hm, theme.ink);
   clockCanvas->flush();
 }
 
 void drawDate() {
-  paintWallpaper(gfx, 0, 96, SCREEN_W, 30);
+  gfx->fillRect(0, 106, SCREEN_W, 30, theme.bg);
   struct tm t;
   if (!localNow(t)) return;
-  useFont(gfx, F_TEXT);
   String d = String(DAYS[t.tm_wday]) + ", " + t.tm_mday + " " + MONTHS[t.tm_mon];
-  textCenter(gfx, SCREEN_W / 2, 117, d, theme.mute);
+  textCenter(gfx, F_TEXT, SCREEN_W / 2, 128, d, theme.mute, theme.bg);
 }
 
 void drawCard() {
-  paintWallpaper(gfx, 8, 128, SCREEN_W - 16, 56);
-  bool focused = homeFocus == 0;
-  gfx->fillRoundRect(16, 134, 288, 46, 14, theme.card);
-  if (focused) {
-    gfx->drawRoundRect(13, 131, 294, 52, 16, theme.accent);
-    gfx->drawRoundRect(14, 132, 292, 50, 15, theme.accent);
-  }
+  gfx->fillRect(0, 142, SCREEN_W, 52, theme.bg);
+  gfx->fillRoundRect(16, 146, 288, 44, 14, theme.card);
   if (unreadCount == 0) {
-    useFont(gfx, F_TEXT);
-    textCenter(gfx, SCREEN_W / 2, 162, serverUnread > 0 ? "New messages" : "No new messages", theme.mute);
+    textCenter(gfx, F_SMALL, SCREEN_W / 2, 173, serverUnread > 0 ? "New messages" : "No new messages", theme.mute,
+               theme.card);
     return;
   }
   UnreadItem &u = unread[unreadCount - 1];
-  gfx->fillCircle(40, 157, 14, theme.bg);
-  kindIcon(gfx, u.kind, u.body, 40, 157, theme.accent, theme.bg);
-  String title = !strcmp(u.kind, "text") ? "New message" : describe(u.kind, u.body);
+  String title = describe(u.kind, u.body);
   if (!strcmp(u.kind, "drawing")) title = "New drawing";
   if (!strcmp(u.kind, "voice")) title = "New voice note";
-  String when = whenText(u.at);
-  useFont(gfx, F_SMALL);
-  int ww = textWidth(gfx, when);
-  textAt(gfx, 292 - ww, 153, when, theme.mute);
-  useFont(gfx, F_BOLD);
-  textAt(gfx, 62, 153, fitText(gfx, title, 220 - ww), theme.ink);
-  useFont(gfx, F_SMALL);
-  String sub = !strcmp(u.kind, "text") ? cleanText(u.body) : String("Tap to open");
-  if (unreadCount > 1) sub = String("+") + (unreadCount - 1) + "  " + sub;
-  textAt(gfx, 62, 171, fitText(gfx, sub, 226), theme.mute);
+  String right = whenText(u.at);
+  if (unreadCount > 1) right = String("+") + (unreadCount - 1) + "   " + right;
+  gfx->fillCircle(34, 168, 5, theme.accent);
+  int rw = textWidth(F_SMALL, right);
+  textRight(gfx, F_SMALL, 292, 173, right, theme.mute, theme.card);
+  textAt(gfx, F_BOLD, 48, 173, fitText(F_BOLD, title, 236 - rw), theme.ink, theme.card);
 }
 
-const int DOCK_X[3] = {72, 160, 248};
+const int DOCK_X[3] = {16, 115, 214};
+const int DOCK_W = 90;
 const char *DOCK_LABELS[3] = {"Messages", "Draw", "Send"};
 
 void drawDock() {
-  paintWallpaper(gfx, 0, 186, SCREEN_W, SCREEN_H - 186);
-  for (int i = 0; i < 3; i++) {
-    int cx = DOCK_X[i], cy = 206;
-    bool f = homeFocus == i + 1;
-    gfx->fillCircle(cx, cy, 19, f ? theme.accent : theme.card);
-    uint16_t ic = f ? theme.onAccent : theme.ink;
-    if (i == 0) iconList(gfx, cx, cy, ic);
-    if (i == 1) iconPen(gfx, cx, cy, ic);
-    if (i == 2) iconHeart(gfx, cx, cy, ic);
-    useFont(gfx, F_TINY);
-    textCenter(gfx, cx, 236, DOCK_LABELS[i], theme.ink);
-  }
-  if (serverUnread > 0) {
-    int bx = DOCK_X[0] + 15, by = 192;
-    gfx->fillCircle(bx, by, 8, hex565(0xE5484D));
-    useFont(gfx, F_TINY);
-    textCenter(gfx, bx, by + 4, serverUnread > 9 ? "9+" : String(serverUnread), hex565(0xFFFFFF));
-  }
+  gfx->fillRect(0, 196, SCREEN_W, SCREEN_H - 196, theme.bg);
+  for (int i = 0; i < 3; i++) button(gfx, DOCK_X[i], 200, DOCK_W, 32, DOCK_LABELS[i], i == 0 && serverUnread > 0);
 }
 
 void drawHome() {
-  paintWallpaper(gfx, 0, 0, SCREEN_W, SCREEN_H);
+  gfx->fillScreen(theme.bg);
   drawStatus();
   drawClock();
   drawDate();
@@ -298,60 +294,52 @@ void goHome() {
 // ---------------------------------------------------------------------
 // LIST
 // ---------------------------------------------------------------------
-const int ROW_H = 40, ROW_Y = 38, ROWS = 5;
+const int ROW_H = 46, ROW_Y = 46, ROWS = 4;
 
 void drawRow(int idx, int slot) {
   int y = ROW_Y + slot * ROW_H;
   gfx->fillRect(0, y, SCREEN_W, ROW_H, theme.bg);
   if (idx >= historyCount) return;
   HistoryItem &h = history[idx];
-  bool sel = idx == listSel;
-  if (sel) gfx->fillRoundRect(6, y + 1, 308, ROW_H - 2, 12, theme.card);
-  gfx->fillCircle(28, y + 20, 14, sel ? theme.bg : theme.card);
-  kindIcon(gfx, h.kind, h.body, 28, y + 20, h.out ? theme.mute : theme.accent, sel ? theme.bg : theme.card);
-  useFont(gfx, F_TEXT);
-  textAt(gfx, 52, y + 18, fitText(gfx, describe(h.kind, h.body), 236), theme.ink);
-  useFont(gfx, F_SMALL);
+  if (!h.out && !h.read) gfx->fillCircle(18, y + 16, 4, theme.accent);
+  textAt(gfx, F_TEXT, 30, y + 22, fitText(F_TEXT, describe(h.kind, h.body), 276), theme.ink, theme.bg);
   String sub = String(h.out ? "Sent from here" : "From your phone") + "  " + whenText(h.at);
-  textAt(gfx, 52, y + 34, fitText(gfx, sub, 236), theme.mute);
-  if (!h.out && !h.read) gfx->fillCircle(302, y + 20, 5, theme.accent);
+  textAt(gfx, F_SMALL, 30, y + 39, sub, theme.mute, theme.bg);
+  gfx->drawFastHLine(30, y + ROW_H - 1, SCREEN_W - 46, theme.line);
+}
+
+void drawRows() {
+  for (int s = 0; s < ROWS; s++) drawRow(listTop + s, s);
 }
 
 void drawList() {
   gfx->fillScreen(theme.bg);
-  drawHeader("Messages", historyLoading ? "loading..." : "");
+  drawTitleBar("Messages");
   if (!historyCount) {
-    useFont(gfx, F_TEXT);
-    textCenter(gfx, SCREEN_W / 2, 130, historyLoading ? "Loading..." : "Nothing here yet", theme.mute);
+    textCenter(gfx, F_TEXT, SCREEN_W / 2, 140, historyLoading ? "Loading..." : "Nothing here yet", theme.mute, theme.bg);
     return;
   }
-  for (int s = 0; s < ROWS; s++) drawRow(listTop + s, s);
+  drawRows();
 }
 
 void enterList() {
   page = PAGE_LIST;
   historyCount = 0;
-  listSel = listTop = 0;
+  listTop = 0;
   historyEnd = false;
   historyLoading = true;
   drawList();
   sendCommand(CMD_HISTORY, 0);
 }
 
-void moveListSelection(int steps) {
-  if (!historyCount) return;
-  int old = listSel, oldTop = listTop;
-  listSel = constrain(listSel + steps, 0, historyCount - 1);
-  if (listSel < listTop) listTop = listSel;
-  if (listSel >= listTop + ROWS) listTop = listSel - ROWS + 1;
-  if (listTop != oldTop) {
-    for (int s = 0; s < ROWS; s++) drawRow(listTop + s, s);
-  } else if (old != listSel) {
-    drawRow(old, old - listTop);
-    drawRow(listSel, listSel - listTop);
+void scrollList(int rows) {
+  int top = constrain(listTop + rows, 0, max(0, historyCount - ROWS));
+  if (top != listTop) {
+    listTop = top;
+    drawRows();
   }
   // near the end: fetch older messages
-  if (listSel >= historyCount - 2 && !historyEnd && !historyLoading && historyCount < MAX_HISTORY) {
+  if (listTop + ROWS >= historyCount - 1 && !historyEnd && !historyLoading && historyCount < MAX_HISTORY && historyCount) {
     historyLoading = true;
     sendCommand(CMD_HISTORY, history[historyCount - 1].id);
   }
@@ -370,17 +358,19 @@ void removeUnread(long id) {
   }
 }
 
+void drawOpening() {
+  gfx->fillScreen(theme.bg);
+  textCenter(gfx, F_TEXT, SCREEN_W / 2, 126, "Opening...", theme.mute, theme.bg);
+}
+
 void openMessage(long id, bool incoming, bool isRead) {
   if (page != PAGE_VIEW) viewReturn = page;
   page = PAGE_VIEW;
   viewId = id;
   viewLoading = true;
   viewScroll = 0;
-  voiceRequested = false;
   if (viewMsg) { delete viewMsg; viewMsg = nullptr; }
-  gfx->fillScreen(theme.bg);
-  useFont(gfx, F_TEXT);
-  textCenter(gfx, SCREEN_W / 2, 126, "Opening...", theme.mute);
+  drawOpening();
   sendCommand(CMD_OPEN, id);
   if (incoming && !isRead) {
     sendCommand(CMD_READ, id);
@@ -425,83 +415,89 @@ bool paintDrawing(DrawingBuf &d, int ox, int oy, float scale, bool animate) {
   return true;
 }
 
-void drawFooter(bool withHeart, const char *mainLabel) {
-  gfx->fillRect(0, 196, SCREEN_W, 44, theme.bg);
-  pill(gfx, 16, 202, 96, 30, theme.card);
-  useFont(gfx, F_BOLD);
-  textCenter(gfx, 64, 222, "Back", theme.ink);
-  if (withHeart || mainLabel) {
-    pill(gfx, 192, 202, 112, 30, theme.accent);
-    if (mainLabel) {
-      textCenter(gfx, 248, 222, mainLabel, theme.onAccent);
-    } else {
-      heartShape(gfx, 222, 215, 4.5f, theme.onAccent);
-      textAt(gfx, 236, 222, "Heart", theme.onAccent);
-    }
+// Bottom row: "Back" on the left and, if given, the main action on the right
+void drawFooter(const char *action) {
+  gfx->fillRect(0, 194, SCREEN_W, 46, theme.bg);
+  button(gfx, 16, 200, 96, 32, "Back", false);
+  if (action) button(gfx, 168, 200, 136, 32, action, true);
+}
+bool tappedFooterBack(const TouchEvent &t) { return t.y >= 194 && t.x < 130; }
+bool tappedFooterAction(const TouchEvent &t) { return t.y >= 194 && t.x > 160; }
+
+const int TEXT_LINES = 6, LINE_H = 24;
+
+void drawViewText() {
+  gfx->fillRect(0, 46, SCREEN_W, 146, theme.bg);
+  for (int k = 0; k < TEXT_LINES && viewScroll + k < viewLineCount; k++) {
+    textAt(gfx, F_TEXT, 16, 70 + k * LINE_H, viewLines[viewScroll + k], theme.ink, theme.bg);
+  }
+  if (viewLineCount > TEXT_LINES) {   // a thin scroll bar on the right
+    int track = 140, h = max(16, track * TEXT_LINES / viewLineCount);
+    int y = 50 + (track - h) * viewScroll / max(1, viewLineCount - TEXT_LINES);
+    gfx->fillRoundRect(310, 50, 4, track, 2, theme.card);
+    gfx->fillRoundRect(310, y, 4, h, 2, theme.mute);
   }
 }
 
-void drawViewText() {
-  gfx->fillRect(0, 38, SCREEN_W, 158, theme.bg);
-  useFont(gfx, F_TEXT);
-  for (int k = 0; k < 7 && viewScroll + k < viewLineCount; k++) {
-    textAt(gfx, 16, 60 + k * 22, viewLines[viewScroll + k], theme.ink);
+void playIcon(int cx, int cy, bool playing, uint16_t c) {
+  if (playing) {
+    gfx->fillRoundRect(cx - 11, cy - 14, 8, 28, 3, c);
+    gfx->fillRoundRect(cx + 3, cy - 14, 8, 28, 3, c);
+  } else {
+    gfx->fillTriangle(cx - 9, cy - 16, cx - 9, cy + 16, cx + 16, cy, c);
   }
-  if (viewScroll > 0) gfx->fillTriangle(300, 44, 306, 52, 294, 52, theme.mute);
-  if (viewScroll + 7 < viewLineCount) gfx->fillTriangle(294, 186, 306, 186, 300, 194, theme.mute);
 }
 
 void drawVoiceFace() {
-  gfx->fillRect(0, 38, SCREEN_W, 158, theme.bg);
-  gfx->fillCircle(160, 104, 40, theme.accent);
-  if (voicePlaying) iconPause(gfx, 160, 104, 30, theme.onAccent);
-  else iconPlay(gfx, 162, 104, 30, theme.onAccent);
+  gfx->fillRect(0, 46, SCREEN_W, 146, theme.bg);
+  gfx->fillCircle(160, 108, 38, theme.accent);
+  playIcon(160, 108, voicePlaying, theme.onAccent);
   int total = max(1, viewMsg ? viewMsg->ms : 1);
   long pos = voicePlaying ? min((long)total, (long)voicePosMs) : 0;
-  pill(gfx, 40, 162, 240, 6, theme.card);
-  if (pos > 0) pill(gfx, 40, 162, max(6, (int)(240L * pos / total)), 6, theme.accent);
-  useFont(gfx, F_SMALL);
+  pill(gfx, 60, 160, 200, 6, theme.card);
+  if (pos > 0) pill(gfx, 60, 160, max(6, (int)(200L * pos / total)), 6, theme.accent);
   char buf[24];
   long shown = voicePlaying ? pos : total;
   snprintf(buf, sizeof(buf), "%ld:%02ld", shown / 60000, (shown / 1000) % 60);
-  textCenter(gfx, 160, 188, buf, theme.mute);
+  textCenter(gfx, F_SMALL, 160, 186, buf, theme.mute, theme.bg);
+}
+
+void drawViewHeader() {
+  gfx->fillRect(0, 0, SCREEN_W, 46, theme.bg);
+  String title = viewMsg->out ? "Sent from here" : "From your phone";
+  textAt(gfx, F_TITLE, 16, 30, title, theme.ink, theme.bg);
+  textRight(gfx, F_SMALL, 304, 29, whenText(viewMsg->at), theme.mute, theme.bg);
+  gfx->drawFastHLine(0, 44, SCREEN_W, theme.line);
 }
 
 void renderView(bool animate) {
   if (!viewMsg || !viewMsg->ok) {
     gfx->fillScreen(theme.bg);
-    drawHeader("Message", "");
-    useFont(gfx, F_TEXT);
-    textCenter(gfx, SCREEN_W / 2, 120, "Could not open this message", theme.mute);
-    drawFooter(false, nullptr);
+    textCenter(gfx, F_TEXT, SCREEN_W / 2, 120, "Could not open this message", theme.mute, theme.bg);
+    drawFooter(nullptr);
     return;
   }
   bool incoming = !viewMsg->out;
-  String title = incoming ? "From your phone" : "Sent from here";
-
   if (isKind("drawing")) {
     gfx->fillScreen(hex565(DRAW_BG));
     paintDrawing(viewDrawing, 0, 0, 1.0f, animate);
-    // a visible way out, top left (the black button works too)
-    gfx->fillCircle(20, 20, 15, hex565(0x2A2A33));
-    iconBack(gfx, 19, 20, hex565(0xFFFFFF));
+    pill(gfx, 8, 8, 58, 26, hex565(0x2A2A33));   // a visible way out (the black button works too)
+    textCenter(gfx, F_BOLD, 37, 26, "Back", hex565(0xFFFFFF), hex565(0x2A2A33));
     return;
   }
   gfx->fillScreen(theme.bg);
-  drawHeader(title, whenText(viewMsg->at));
+  drawViewHeader();
   if (isKind("voice")) {
     drawVoiceFace();
-    drawFooter(false, voicePlaying ? "Stop" : "Play");
+    drawFooter(voicePlaying ? "Stop" : "Play");
   } else if (isKind("reaction")) {
-    drawReaction(gfx, viewMsg->body.c_str(), 160, 104, 112, theme.bg);
-    useFont(gfx, F_TITLE);
-    textCenter(gfx, 160, 186, describe("reaction", viewMsg->body.c_str()), theme.ink);
-    drawFooter(incoming, nullptr);
+    drawReaction(gfx, viewMsg->body.c_str(), 160, 106, 100, theme.bg);
+    textCenter(gfx, F_TITLE, 160, 182, describe("reaction", viewMsg->body.c_str()), theme.ink, theme.bg);
+    drawFooter(incoming ? "Send a heart" : nullptr);
   } else {
-    useFont(gfx, F_TEXT);
-    viewLineCount = wrapText(gfx, cleanText(viewMsg->body.c_str()), 288, viewLines, 40);
+    viewLineCount = wrapText(F_TEXT, cleanText(viewMsg->body.c_str()), 284, viewLines, 40);
     drawViewText();
-    drawFooter(incoming, nullptr);
+    drawFooter(incoming ? "Send a heart" : nullptr);
   }
 }
 
@@ -510,13 +506,12 @@ void toggleVoice() {
   if (voicePlaying) {
     voiceStop = true;
   } else if (viewMsg->audio.length()) {
-    voiceVolume = settings.volume;
-    voiceRequested = true;
+    voiceVolume = volume;
     sendCommand(CMD_PLAY, 0, nullptr, nullptr, new String(viewMsg->audio));
     voicePlaying = true;   // shown at once; the network task confirms
   }
   drawVoiceFace();
-  drawFooter(false, voicePlaying ? "Stop" : "Play");
+  drawFooter(voicePlaying ? "Stop" : "Play");
 }
 
 void leaveView() {
@@ -546,24 +541,34 @@ void sendHeart() {
 #define AREA_H 216
 const float AREA_SCALE = 0.9f;   // 320x240 drawing space shown as 288x216
 
+// Toolbar: Back | 8 colours (tap one) | pen size | Undo | Send
+#define SWATCH_X0 56
+#define SWATCH_STEP 17
+#define SIZE_X 196
+const uint16_t TOOL_BG = 0x0841;   // almost black
+
 void drawToolbar() {
-  gfx->fillRect(0, 0, SCREEN_W, AREA_Y, hex565(0x0B0B0D));
-  uint16_t ink = hex565(0xE8E8EE), mute = hex565(0x8A8A96);
-  iconBack(gfx, 12, 12, ink);
-  gfx->fillCircle(44, 12, 8, hex565(PEN_COLORS[penColor]));
-  gfx->drawCircle(44, 12, 10, ink);
+  gfx->fillRect(0, 0, SCREEN_W, AREA_Y, TOOL_BG);
+  uint16_t ink = hex565(0xE8E8EE), chip = hex565(0x2A2A33);
+  pill(gfx, 3, 3, 42, 18, chip);
+  textCenter(gfx, F_TINY, 24, 16, "Back", ink, chip);
+  for (int i = 0; i < 8; i++) {
+    int cx = SWATCH_X0 + i * SWATCH_STEP;
+    if (i == penColor) gfx->drawCircle(cx, 12, 9, ink);
+    gfx->fillCircle(cx, 12, i == penColor ? 7 : 5, hex565(PEN_COLORS[i]));
+  }
+  gfx->fillRoundRect(SIZE_X - 11, 2, 22, 20, 6, chip);
   int r = max(1, (int)(PEN_WIDTHS[penWidth] * AREA_SCALE / 2));
-  gfx->fillCircle(72, 12, r, ink);
-  useFont(gfx, F_TINY);
-  textAt(gfx, 90, 15, "turn: colour", mute);
-  pill(gfx, 200, 3, 52, 18, hex565(0x2A2A33));
-  textCenter(gfx, 226, 15, "Undo", ink);
-  pill(gfx, 258, 3, 56, 18, hex565(LED_ON_COLOR));
-  textCenter(gfx, 286, 15, "Send", hex565(0x0B0B0D));
+  gfx->fillCircle(SIZE_X, 12, r, hex565(PEN_COLORS[penColor]));
+  pill(gfx, 214, 3, 44, 18, chip);
+  textCenter(gfx, F_TINY, 236, 16, "Undo", ink, chip);
+  uint16_t green = hex565(LED_ON_COLOR);
+  pill(gfx, 262, 3, 54, 18, green);
+  textCenter(gfx, F_TINY, 289, 16, "Send", TOOL_BG, green);
 }
 
 void drawEditor() {
-  gfx->fillScreen(hex565(0x0B0B0D));
+  gfx->fillScreen(TOOL_BG);
   gfx->fillRect(AREA_X, AREA_Y, AREA_W, AREA_H, hex565(DRAW_BG));
   drawToolbar();
   paintDrawing(editDrawing, AREA_X, AREA_Y, AREA_SCALE, false);
@@ -582,9 +587,7 @@ int16_t toDrawY(int y) { return constrain((int)((y - AREA_Y) / AREA_SCALE + 0.5f
 int toAreaX(int16_t px) { return AREA_X + px * AREA_SCALE; }
 int toAreaY(int16_t py) { return AREA_Y + py * AREA_SCALE; }
 
-void drawFull() {
-  showToast("The drawing is full");
-}
+void drawFull() { showToast("The drawing is full"); }
 
 void penDown(int x, int y) {
   if (!editDrawing.beginStroke(PEN_COLORS[penColor], PEN_WIDTHS[penWidth])) { drawFull(); return; }
@@ -646,39 +649,27 @@ void sendDrawing() {
 // ---------------------------------------------------------------------
 // SEND: reactions and quick phrases
 // ---------------------------------------------------------------------
-int sendItems() { return 6 + settings.phraseCount; }
-
-void drawSendItem(int i) {
-  bool f = sendFocus == i;
-  if (i < 6) {
-    int cx = 35 + i * 50, cy = 76;
-    gfx->fillCircle(cx, cy, 25, theme.bg);
-    gfx->fillCircle(cx, cy, 22, f ? theme.accent : theme.card);
-    drawReaction(gfx, REACTIONS[i], cx, cy, 34, f ? theme.accent : theme.card);
-    return;
-  }
-  int j = i - 6;
-  int x = 12 + (j % 2) * 152, y = 112 + (j / 2) * 42;
-  gfx->fillRect(x - 2, y - 2, 148, 38, theme.bg);
-  pill(gfx, x, y, 144, 34, f ? theme.accent : theme.card);
-  useFont(gfx, F_BOLD);
-  textCenter(gfx, x + 72, y + 22, fitText(gfx, cleanText(settings.phrases[j]), 130), f ? theme.onAccent : theme.ink);
-}
-
 void drawSend() {
   gfx->fillScreen(theme.bg);
-  drawHeader("Send to your phone", "");
-  for (int i = 0; i < sendItems(); i++) drawSendItem(i);
+  drawTitleBar("Send to your phone");
+  for (int i = 0; i < 6; i++) {
+    int cx = 35 + i * 50, cy = 82;
+    gfx->fillCircle(cx, cy, 22, theme.card);
+    drawReaction(gfx, REACTIONS[i], cx, cy, 32, theme.card);
+  }
+  for (int j = 0; j < settings.phraseCount; j++) {
+    int x = 16 + (j % 2) * 148, y = 118 + (j / 2) * 40;
+    button(gfx, x, y, 140, 32, fitText(F_BOLD, cleanText(settings.phrases[j]), 124), false);
+  }
 }
 
 void enterSend() {
   page = PAGE_SEND;
-  sendFocus = constrain(sendFocus, 0, sendItems() - 1);
   drawSend();
 }
 
 void chooseSendItem(int i) {
-  if (awaitingSend || i < 0 || i >= sendItems()) return;
+  if (awaitingSend || i < 0 || i >= 6 + settings.phraseCount) return;
   awaitingSend = true;
   if (i < 6) sendCommand(CMD_SEND, 0, "reaction", REACTIONS[i]);
   else sendCommand(CMD_SEND, 0, "text", settings.phrases[i - 6]);
@@ -687,12 +678,12 @@ void chooseSendItem(int i) {
 }
 
 int sendItemAt(int x, int y) {
-  if (y >= 48 && y <= 104) {
+  if (y >= 56 && y <= 108) {
     for (int i = 0; i < 6; i++) if (abs(x - (35 + i * 50)) <= 25) return i;
   }
   for (int j = 0; j < settings.phraseCount; j++) {
-    int bx = 12 + (j % 2) * 152, by = 112 + (j / 2) * 42;
-    if (x >= bx && x < bx + 144 && y >= by && y < by + 34) return 6 + j;
+    int bx = 16 + (j % 2) * 148, by = 118 + (j / 2) * 40;
+    if (x >= bx && x < bx + 140 && y >= by && y < by + 34) return 6 + j;
   }
   return -1;
 }
@@ -704,33 +695,23 @@ void redrawPage(bool animate) {
   switch (page) {
     case PAGE_HOME: drawHome(); break;
     case PAGE_LIST: drawList(); break;
-    case PAGE_VIEW:
-      if (viewLoading) {
-        gfx->fillScreen(theme.bg);
-        useFont(gfx, F_TEXT);
-        textCenter(gfx, SCREEN_W / 2, 126, "Opening...", theme.mute);
-      } else {
-        renderView(animate);
-      }
-      break;
+    case PAGE_VIEW: if (viewLoading) drawOpening(); else renderView(animate); break;
     case PAGE_DRAW: drawEditor(); break;
     case PAGE_SEND: drawSend(); break;
   }
 }
 
+bool showingDrawing() { return page == PAGE_DRAW || (page == PAGE_VIEW && isKind("drawing")); }
+
 // ---------------------------------------------------------------------
 // Events from the network task
 // ---------------------------------------------------------------------
 void onSync(SyncResult *r) {
-  if (!r->ok) {
-    if (page == PAGE_HOME && online != lastOnline) drawStatus();
-    return;
-  }
-  bool settingsChanged = !sameSettings(settings, r->settings);
-  if (settingsChanged) {
+  if (!r->ok) return;
+  if (!sameSettings(settings, r->settings)) {
     settings = r->settings;
     refreshTheme();
-    if (page != PAGE_DRAW && !(page == PAGE_VIEW && isKind("drawing"))) redrawPage(false);
+    if (!showingDrawing()) redrawPage(false);
   }
 
   int fresh = 0;
@@ -758,11 +739,10 @@ void onSync(SyncResult *r) {
     else if (page == PAGE_HOME) { drawCard(); drawDock(); }
     else if (page == PAGE_LIST) { historyLoading = true; sendCommand(CMD_HISTORY, 0); }
     else if (page == PAGE_VIEW || page == PAGE_SEND) showToast(fresh == 1 ? "New message" : "New messages");
-  } else if (page == PAGE_HOME && (oldServer != serverUnread)) {
+  } else if (page == PAGE_HOME && oldServer != serverUnread) {
     drawCard();
     drawDock();
   }
-  if (page == PAGE_HOME && online != lastOnline) drawStatus();
 }
 
 void onHistory(HistoryResult *r) {
@@ -773,15 +753,10 @@ void onHistory(HistoryResult *r) {
     showToast("Could not load messages");
     return;
   }
-  if (!r->older) {
-    historyCount = 0;
-    listSel = min(listSel, max(0, r->count - 1));
-  }
+  if (!r->older) historyCount = 0;
   for (int i = 0; i < r->count && historyCount < MAX_HISTORY; i++) history[historyCount++] = r->items[i];
   historyEnd = r->count < 20 || historyCount >= MAX_HISTORY;
   listTop = constrain(listTop, 0, max(0, historyCount - ROWS));
-  if (listSel < listTop) listTop = listSel;
-  if (listSel >= listTop + ROWS) listTop = listSel - ROWS + 1;
   drawList();
 }
 
@@ -840,10 +815,9 @@ void handleEvents() {
       case EV_MESSAGE: onMessage((FullMessage *)e.data); break;
       case EV_SENT: onSent(e.code); break;
       case EV_PLAY_DONE:
-        voiceRequested = false;
         if (page == PAGE_VIEW && isKind("voice")) {
           drawVoiceFace();
-          drawFooter(false, "Play");
+          drawFooter("Play");
         }
         break;
     }
@@ -853,61 +827,57 @@ void handleEvents() {
 // ---------------------------------------------------------------------
 // Input per page
 // ---------------------------------------------------------------------
-void activateHome(int focus) {
-  switch (focus) {
-    case 0: openNewest(); break;
-    case 1: enterList(); break;
-    case 2: enterDraw(); break;
-    case 3: enterSend(); break;
-  }
+// Dragging a finger or the stylus up/down: returns how many steps of `step` pixels it moved
+int dragSteps(const TouchEvent &t, int step) {
+  if (t.type == TOUCH_DOWN) { dragStartY = t.y; return 0; }
+  if (t.type == TOUCH_UP || t.type == TOUCH_TAP) { dragStartY = -1; return 0; }
+  if (t.type != TOUCH_MOVE || dragStartY < 0) return 0;
+  int d = dragStartY - t.y;   // finger up = scroll down
+  if (abs(d) < step) return 0;
+  int n = d / step;
+  dragStartY -= n * step;
+  return n;
 }
 
-void homeInput(int steps, int black, int green, int press, TouchEvent &t) {
-  if (steps) {
-    homeFocus = ((homeFocus + steps) % 4 + 4) % 4;
-    drawCard();
-    drawDock();
-  }
-  if (press == 1) activateHome(homeFocus);
-  if (green == 1) {
-    if (unreadCount || serverUnread) openNewest();
-    else activateHome(homeFocus);
-  }
+void homeInput(int black, int green, int press, TouchEvent &t) {
+  if (green == 1 || press == 1) openNewest();
   if (t.type == TOUCH_TAP) {
-    if (t.y >= 130 && t.y < 186) activateHome(0);
-    else if (t.y >= 186) {
-      for (int i = 0; i < 3; i++) if (abs(t.x - DOCK_X[i]) < 40) activateHome(i + 1);
+    if (t.y >= 142 && t.y < 196) openNewest();
+    else if (t.y >= 196) {
+      if (t.x < 108) enterList();
+      else if (t.x < 208) enterDraw();
+      else enterSend();
     }
   }
   (void)black;
 }
 
-void listInput(int steps, int black, int green, int press, TouchEvent &t) {
-  if (steps) moveListSelection(steps);
-  if ((press == 1 || green == 1) && listSel < historyCount) {
-    HistoryItem &h = history[listSel];
-    openMessage(h.id, !h.out, h.read);
+void listInput(int black, int green, int press, TouchEvent &t) {
+  if (black == 1) { chimeBack(); goHome(); return; }
+  if (green == 1 || press == 1) {
+    if (unreadCount) openNewest();
+    else if (historyCount) openMessage(history[listTop].id, !history[listTop].out, history[listTop].read);
     return;
   }
-  if (black == 1) { chimeBack(); goHome(); return; }
+  int n = dragSteps(t, ROW_H / 2);
+  if (n) scrollList(n);
   if (t.type == TOUCH_TAP) {
-    if (t.y < 36 && t.x < 120) { chimeBack(); goHome(); return; }
+    if (tappedBack(t)) { chimeBack(); goHome(); return; }
     int slot = (t.y - ROW_Y) / ROW_H;
     int idx = listTop + slot;
     if (t.y >= ROW_Y && slot < ROWS && idx < historyCount) {
-      listSel = idx;
       HistoryItem &h = history[idx];
       openMessage(h.id, !h.out, h.read);
     }
   }
 }
 
-void viewInput(int steps, int black, int green, int press, TouchEvent &t) {
+void viewInput(int black, int green, int press, TouchEvent &t) {
   if (black == 1) { leaveView(); return; }
   if (viewLoading || !viewMsg) return;
   bool incoming = !viewMsg->out;
   if (isKind("drawing")) {
-    if (t.type == TOUCH_TAP && t.x < 60 && t.y < 60) { leaveView(); return; }
+    if (t.type == TOUCH_TAP && t.x < 80 && t.y < 44) { leaveView(); return; }
     if (press == 1 || t.type == TOUCH_TAP) renderView(true);
     if (green == 1 && incoming) sendHeart();
     return;
@@ -915,9 +885,8 @@ void viewInput(int steps, int black, int green, int press, TouchEvent &t) {
   if (isKind("voice")) {
     if (press == 1 || green == 1) toggleVoice();
     if (t.type == TOUCH_TAP) {
-      if (t.y < 36 && t.x < 120) { leaveView(); return; }
-      if (t.y >= 200 && t.x < 120) { leaveView(); return; }
-      if ((t.y >= 200 && t.x > 180) || (abs(t.x - 160) < 50 && abs(t.y - 104) < 50)) toggleVoice();
+      if (tappedFooterBack(t)) { leaveView(); return; }
+      if (tappedFooterAction(t) || (abs(t.x - 160) < 50 && abs(t.y - 108) < 50)) toggleVoice();
     }
     if (voicePlaying && millis() - lastVoiceDraw > 250) {
       lastVoiceDraw = millis();
@@ -925,14 +894,15 @@ void viewInput(int steps, int black, int green, int press, TouchEvent &t) {
     }
     return;
   }
-  if (steps && isKind("text")) {
-    int ns = constrain(viewScroll + steps, 0, max(0, viewLineCount - 7));
+  if (isKind("text")) {
+    int n = dragSteps(t, LINE_H / 2);
+    int ns = constrain(viewScroll + n, 0, max(0, viewLineCount - TEXT_LINES));
     if (ns != viewScroll) { viewScroll = ns; drawViewText(); }
   }
   if ((green == 1 || press == 1) && incoming) sendHeart();
   if (t.type == TOUCH_TAP) {
-    if ((t.y < 36 && t.x < 120) || (t.y >= 200 && t.x < 120)) { leaveView(); return; }
-    if (t.y >= 200 && t.x > 180 && incoming) sendHeart();
+    if (tappedFooterBack(t)) { leaveView(); return; }
+    if (tappedFooterAction(t) && incoming) sendHeart();
   }
 }
 
@@ -962,11 +932,14 @@ void drawInput(int steps, int black, int green, int press, TouchEvent &t) {
     case TOUCH_TAP:
       if (stroking) { stroking = false; break; }
       if (t.y < AREA_Y + 4) {
-        if (t.x < 30) { chimeBack(); goHome(); }
-        else if (t.x >= 196 && t.x < 254) undoStroke();
-        else if (t.x >= 254) sendDrawing();
-        else if (t.x >= 30 && t.x < 60) { penColor = (penColor + 1) % 8; drawToolbar(); }
-        else if (t.x >= 60 && t.x < 86) { penWidth = (penWidth + 1) % 4; drawToolbar(); }
+        if (t.x < 48) { chimeBack(); goHome(); }
+        else if (t.x < SWATCH_X0 + 7 * SWATCH_STEP + 9) {
+          penColor = constrain((t.x - SWATCH_X0 + SWATCH_STEP / 2) / SWATCH_STEP, 0, 7);
+          drawToolbar();
+        }
+        else if (t.x < SIZE_X + 14) { penWidth = (penWidth + 1) % 4; drawToolbar(); }
+        else if (t.x < 260) undoStroke();
+        else sendDrawing();
       } else if (inArea(t.x, t.y)) {
         penDown(t.x, t.y);   // a single dot
         stroking = false;
@@ -976,25 +949,12 @@ void drawInput(int steps, int black, int green, int press, TouchEvent &t) {
   }
 }
 
-void sendInput(int steps, int black, int green, int press, TouchEvent &t) {
-  if (steps) {
-    int old = sendFocus;
-    sendFocus = ((sendFocus + steps) % sendItems() + sendItems()) % sendItems();
-    drawSendItem(old);
-    drawSendItem(sendFocus);
-  }
-  if (press == 1 || green == 1) chooseSendItem(sendFocus);
+void sendInput(int black, int green, int press, TouchEvent &t) {
   if (black == 1) { chimeBack(); goHome(); return; }
+  if (green == 1 || press == 1) chooseSendItem(0);   // a heart
   if (t.type == TOUCH_TAP) {
-    if (t.y < 36 && t.x < 120) { chimeBack(); goHome(); return; }
-    int i = sendItemAt(t.x, t.y);
-    if (i >= 0) {
-      int old = sendFocus;
-      sendFocus = i;
-      drawSendItem(old);
-      drawSendItem(i);
-      chooseSendItem(i);
-    }
+    if (tappedBack(t)) { chimeBack(); goHome(); return; }
+    chooseSendItem(sendItemAt(t.x, t.y));
   }
 }
 
@@ -1007,8 +967,7 @@ void startWifi() {
   WiFi.setSleep(false);   // steadier Wi-Fi: uploads over Wi-Fi time out less
   WiFi.setHostname("message-screen");
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  useFont(gfx, F_TEXT);
-  textCenter(gfx, SCREEN_W / 2, 126, "Connecting to Wi-Fi...", theme.ink);
+  textCenter(gfx, F_TEXT, SCREEN_W / 2, 126, "Connecting to Wi-Fi...", theme.mute, theme.bg);
   unsigned long start = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - start < 15000) delay(200);
   Serial.printf("Wi-Fi: %s\n", WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "not connected");
@@ -1021,14 +980,13 @@ void startWifi() {
     // pausing the network task gently (not suspending it) keeps the Wi-Fi stack free for the upload
     otaActive = true;
     voiceStop = true;
-    gfx->fillScreen(hex565(0x16161A));
-    useFont(gfx, F_TEXT);
-    textCenter(gfx, SCREEN_W / 2, 100, "Updating...", hex565(0xFFFFFF));
-    gfx->drawRoundRect(40, 124, SCREEN_W - 80, 16, 8, hex565(0xFFFFFF));
+    gfx->fillScreen(theme.bg);
+    textCenter(gfx, F_TEXT, SCREEN_W / 2, 104, "Updating...", theme.ink, theme.bg);
+    pill(gfx, 40, 124, SCREEN_W - 80, 12, theme.card);
   });
   ArduinoOTA.onProgress([](unsigned int done, unsigned int total) {
-    int w = (SCREEN_W - 84) * done / total;
-    gfx->fillRoundRect(42, 126, max(w, 12), 12, 6, hex565(LED_ON_COLOR));
+    int w = (SCREEN_W - 80) * done / total;
+    pill(gfx, 40, 124, max(w, 12), 12, theme.accent);
   });
   ArduinoOTA.onError([](ota_error_t e) {
     Serial.printf("OTA error %u\n", e);
@@ -1047,9 +1005,13 @@ void setup() {
   pinMode(LED_GREEN, OUTPUT);
   startInput();
 
+  prefs.begin("screen", false);
+  volume = prefs.getInt("volume", 40);
+  voiceVolume = volume;
+
   gfx->begin();
   refreshTheme();
-  paintWallpaper(gfx, 0, 0, SCREEN_W, SCREEN_H);
+  gfx->fillScreen(theme.bg);
 
   // the clock buffer is taken first, before Wi-Fi uses the memory
   clockCanvas = new Arduino_Canvas(CLOCK_W, CLOCK_H, gfx, CLOCK_X, CLOCK_Y);
@@ -1075,7 +1037,7 @@ void loop() {
       bool q = inQuietHours();
       if (q != quietNow) {
         refreshTheme();
-        if (page != PAGE_DRAW && !(page == PAGE_VIEW && isKind("drawing"))) redrawPage(false);
+        if (!showingDrawing()) redrawPage(false);
       } else if (page == PAGE_HOME) {
         drawClock();
       }
@@ -1085,7 +1047,7 @@ void loop() {
       }
     }
   }
-  if (page == PAGE_HOME && online != lastOnline) drawStatus();
+  if (page == PAGE_HOME && (online != lastOnline || (!online && lastSyncCode != shownCode))) drawStatus();
 
   // the green light: blinks while something is unread (stays on in quiet hours)
   bool anyUnread = unreadCount > 0 || serverUnread > 0;
@@ -1103,12 +1065,24 @@ void loop() {
   int black = readButton(btnBlack), green = readButton(btnGreen), press = readButton(btnEnc);
   TouchEvent te = touch.poll();
 
-  switch (page) {
-    case PAGE_HOME: homeInput(steps, black, green, press, te); break;
-    case PAGE_LIST: listInput(steps, black, green, press, te); break;
-    case PAGE_VIEW: viewInput(steps, black, green, press, te); break;
-    case PAGE_DRAW: drawInput(steps, black, green, press, te); break;
-    case PAGE_SEND: sendInput(steps, black, green, press, te); break;
+  if (page == PAGE_DRAW) {
+    drawInput(steps, black, green, press, te);
+  } else {
+    if (steps) changeVolume(steps);   // like a phone: the encoder is the volume
+    switch (page) {
+      case PAGE_HOME: homeInput(black, green, press, te); break;
+      case PAGE_LIST: listInput(black, green, press, te); break;
+      case PAGE_VIEW: viewInput(black, green, press, te); break;
+      case PAGE_SEND: sendInput(black, green, press, te); break;
+      default: break;
+    }
+  }
+
+  // the volume bar goes away after a moment; the new volume is remembered
+  if (volumeShownUntil && millis() > volumeShownUntil) {
+    volumeShownUntil = 0;
+    prefs.putInt("volume", volume);
+    if (page != PAGE_DRAW) redrawPage(false);
   }
 
   // the toast goes away by redrawing what was under it

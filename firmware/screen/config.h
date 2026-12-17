@@ -65,20 +65,20 @@ static inline uint32_t mixHex(uint32_t a, uint32_t b, int t) {
 static const uint32_t PEN_COLORS[8] = {0xFFFFFF, 0xFF4D4D, 0xFFA62B, 0xFFE14D, 0x3DDC84, 0x4DA3FF, 0x9B7BFF, 0xFF7AC8};
 static const uint8_t PEN_WIDTHS[4] = {2, 4, 7, 12};
 
-struct Wallpaper {
+// Screen colours (picked in the app). Solid backgrounds keep the screen calm and the text smooth.
+struct Palette {
   const char *id;
-  uint32_t top, bottom, ink, accent;
-  bool light;
+  uint32_t bg, card, ink, mute, accent, onAccent;
 };
-static const Wallpaper WALLPAPERS[] = {
-  {"dusk",  0x2B1D4A, 0xE0795A, 0xFFFFFF, 0xFFD28A, false},
-  {"night", 0x0B1026, 0x24346B, 0xEEF1FF, 0x8FD0FF, false},
-  {"sea",   0x0D3B4F, 0x2A9D8F, 0xF1FAEE, 0xE9F5DB, false},
-  {"mint",  0xE3F6E8, 0x95D5B2, 0x1B4332, 0x2D6A4F, true},
-  {"paper", 0xFBF7EF, 0xEADFCB, 0x2B2620, 0x3A6EA5, true},
-  {"rose",  0xFFE3EA, 0xF4A3B8, 0x4A1D2C, 0xB8325B, true},
+static const Palette PALETTES[] = {
+  {"ink",    0x15151A, 0x24242C, 0xF4F4F6, 0x9A9AA8, 0x7BD88F, 0x10241A},
+  {"night",  0x101B33, 0x1C2A4A, 0xEEF2FF, 0x93A0C2, 0x8FD0FF, 0x0B1A2E},
+  {"plum",   0x2A1830, 0x3B2544, 0xFBF0FF, 0xB79CC2, 0xFFB86B, 0x2A1830},
+  {"forest", 0x14302A, 0x1F443B, 0xEFFAF4, 0x95BFAE, 0xF4D35E, 0x14302A},
+  {"sand",   0xF4EEE3, 0xE6DCCB, 0x2B2620, 0x7C7264, 0x2F6FB0, 0xFFFFFF},
+  {"blush",  0xF8E4E8, 0xEFCFD6, 0x45202C, 0x8F6470, 0xB8325B, 0xFFFFFF},
 };
-static const int WALLPAPER_COUNT = sizeof(WALLPAPERS) / sizeof(WALLPAPERS[0]);
+static const int PALETTE_COUNT = sizeof(PALETTES) / sizeof(PALETTES[0]);
 
 static const char *REACTIONS[6] = {"heart", "hug", "smile", "star", "sun", "moon"};
 static const char *REACTION_LABELS[6] = {"Heart", "Hug", "Smile", "Star", "Good morning", "Good night"};

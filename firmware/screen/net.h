@@ -14,6 +14,8 @@ QueueHandle_t eventQueue;     // network -> screen
 TaskHandle_t netTask = nullptr;
 
 volatile bool online = false;
+volatile int lastSyncCode = 0;   // shown on Home when the screen is offline
+int failedSyncs = 0;
 volatile bool otaActive = false;   // true while a Wi-Fi upload runs: the network task waits quietly
 volatile bool voicePlaying = false;
 volatile bool voiceStop = false;
@@ -197,6 +199,20 @@ static void doSync(long &lastId) {
   String r;
   int code = rpc("screen_sync", keyJson() + ",\"p_after\":" + lastId + "}", &r);
   online = code == 200;
+  lastSyncCode = code;
+  if (code == 200) {
+    failedSyncs = 0;
+  } else {
+    tls.stop();   // start the next try with a fresh connection
+    if (++failedSyncs >= 6 && WiFi.status() == WL_CONNECTED) {
+      // about 20 seconds without an answer: reconnect to Wi-Fi from scratch
+      Serial.println("Sync keeps failing: reconnecting Wi-Fi");
+      WiFi.disconnect();
+      delay(300);
+      WiFi.reconnect();
+      failedSyncs = 0;
+    }
+  }
   SyncResult *res = new SyncResult();
   if (code == 200) {
     JsonDocument doc;
@@ -205,8 +221,8 @@ static void doSync(long &lastId) {
       Settings &s = res->settings;
       strlcpy(s.name, doc["name"] | "My screen", sizeof(s.name));
       JsonObject st = doc["settings"];
-      const char *wp = st["wallpaper"] | "dusk";
-      for (int i = 0; i < WALLPAPER_COUNT; i++) if (!strcmp(WALLPAPERS[i].id, wp)) s.wallpaper = i;
+      const char *th = st["theme"] | "ink";
+      for (int i = 0; i < PALETTE_COUNT; i++) if (!strcmp(PALETTES[i].id, th)) s.theme = i;
       JsonArray ph = st["phrases"];
       if (!ph.isNull() && ph.size()) {
         s.phraseCount = 0;
@@ -219,7 +235,6 @@ static void doSync(long &lastId) {
       s.quiet = st["quiet"] | true;
       s.quietFrom = st["quietFrom"] | 23;
       s.quietTo = st["quietTo"] | 7;
-      s.volume = constrain((int)(st["volume"] | 40), 0, 100);
       res->unread = doc["unread"] | 0;
       for (JsonObject o : doc["new"].as<JsonArray>()) {
         if (res->count >= 10) break;

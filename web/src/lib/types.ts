@@ -5,12 +5,11 @@ export type Drawing = { s: Stroke[] }
 export type VoicePayload = { url: string; path: string; ms: number }
 
 export type Settings = {
-  wallpaper?: WallpaperId
+  theme?: ThemeId
   phrases?: string[]
   quiet?: boolean
   quietFrom?: number
   quietTo?: number
-  volume?: number
 }
 
 export type Screen = {
@@ -60,27 +59,27 @@ export const REACTION_LABEL: Record<ReactionId, string> = {
   moon: 'Good night',
 }
 
-export type WallpaperId = 'dusk' | 'night' | 'sea' | 'mint' | 'paper' | 'rose'
-export type Wallpaper = { id: WallpaperId; name: string; top: string; bottom: string; ink: string; accent: string }
-export const WALLPAPERS: Wallpaper[] = [
-  { id: 'dusk', name: 'Dusk', top: '#2b1d4a', bottom: '#e0795a', ink: '#ffffff', accent: '#ffd28a' },
-  { id: 'night', name: 'Night', top: '#0b1026', bottom: '#24346b', ink: '#eef1ff', accent: '#8fd0ff' },
-  { id: 'sea', name: 'Sea', top: '#0d3b4f', bottom: '#2a9d8f', ink: '#f1faee', accent: '#e9f5db' },
-  { id: 'mint', name: 'Mint', top: '#e3f6e8', bottom: '#95d5b2', ink: '#1b4332', accent: '#2d6a4f' },
-  { id: 'paper', name: 'Paper', top: '#fbf7ef', bottom: '#eadfcb', ink: '#2b2620', accent: '#3a6ea5' },
-  { id: 'rose', name: 'Rose', top: '#ffe3ea', bottom: '#f4a3b8', ink: '#4a1d2c', accent: '#b8325b' },
+// Screen colours, same as PALETTES in firmware/screen/config.h
+export type ThemeId = 'ink' | 'night' | 'plum' | 'forest' | 'sand' | 'blush'
+export type ScreenTheme = { id: ThemeId; name: string; bg: string; card: string; ink: string; accent: string }
+export const THEMES: ScreenTheme[] = [
+  { id: 'ink', name: 'Ink', bg: '#15151a', card: '#24242c', ink: '#f4f4f6', accent: '#7bd88f' },
+  { id: 'night', name: 'Night', bg: '#101b33', card: '#1c2a4a', ink: '#eef2ff', accent: '#8fd0ff' },
+  { id: 'plum', name: 'Plum', bg: '#2a1830', card: '#3b2544', ink: '#fbf0ff', accent: '#ffb86b' },
+  { id: 'forest', name: 'Forest', bg: '#14302a', card: '#1f443b', ink: '#effaf4', accent: '#f4d35e' },
+  { id: 'sand', name: 'Sand', bg: '#f4eee3', card: '#e6dccb', ink: '#2b2620', accent: '#2f6fb0' },
+  { id: 'blush', name: 'Blush', bg: '#f8e4e8', card: '#efcfd6', ink: '#45202c', accent: '#b8325b' },
 ]
 
 export const DEFAULT_PHRASES = ['Miss you', 'Love you', 'Call me?', 'Good night', 'Good morning', "I'm home"]
 
 export function withDefaults(s: Settings | null | undefined): Required<Settings> {
   return {
-    wallpaper: s?.wallpaper ?? 'dusk',
+    theme: THEMES.some((t) => t.id === s?.theme) ? (s?.theme as ThemeId) : 'ink',
     phrases: s?.phrases?.length ? s.phrases : DEFAULT_PHRASES,
     quiet: s?.quiet ?? true,
     quietFrom: s?.quietFrom ?? 23,
     quietTo: s?.quietTo ?? 7,
-    volume: s?.volume ?? 40,
   }
 }
 
